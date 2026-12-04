@@ -6,6 +6,7 @@ use MediaWiki\Extension\LdapAuthentication\LdapPrimaryAuthenticationProvider;
 use MediaWiki\FileRepo\ForeignDBViaLBRepo;
 use MediaWiki\Html\Html;
 use MediaWiki\Language\LanguageCode;
+use MediaWiki\Language\LanguageConverter;
 use MediaWiki\MediaWikiServices;
 use MediaWiki\Output\OutputPage;
 use MediaWiki\Parser\Parser;
@@ -213,6 +214,18 @@ switch ( $wi->dbname ) {
 		}
 
 		break;
+	case 'doorswiki':
+		// T15986: this wiki is the file repository for the DOORS language wikis.
+		// GlobalUsage records usages in this wiki's database so that the other
+		// DOORS wikis can share them (see the frdoorswiki/ptbrdoorswiki/zhdoorswiki
+		// case below).
+		wfLoadExtension( 'GlobalUsage' );
+
+		$wgVirtualDomainsMapping['virtual-globalusage'] = [
+			'db' => 'doorswiki',
+		];
+
+		break;
 	case 'dragonquestxwiki':
 		$wgPopupsConf['contentPreviews'] = [
 			'image' => true,
@@ -238,6 +251,50 @@ switch ( $wi->dbname ) {
 		break;
 	case 'fischwiki':
 		$wgLogRestrictions['newusers'] = 'read';
+
+		break;
+	case 'dedoorswiki':
+	case 'frdoorswiki':
+	case 'ptbrdoorswiki':
+	case 'zhdoorswiki':
+		// T15986: read files from doorswiki while keeping local uploads
+		wfLoadExtension( 'GlobalUsage' );
+
+		$wgForeignFileRepos[] = [
+			'class' => ForeignDBViaLBRepo::class,
+			'name' => 'shared-doorswiki',
+			'backend' => 'miraheze-swift',
+			'url' => 'https://static.wikitide.net/doorswiki',
+			'hashLevels' => 2,
+			'thumbScriptUrl' => false,
+			'transformVia404' => true,
+			'hasSharedCache' => true,
+			'descBaseUrl' => 'https://doorsgame.wiki/wiki/File:',
+			'scriptDirUrl' => 'https://doorsgame.wiki/w',
+			'fetchDescription' => true,
+			'descriptionCacheExpiry' => 86400 * 7,
+			'wiki' => 'doorswiki',
+			'initialCapital' => true,
+			'zones' => [
+				'public' => [
+					'container' => 'local-public',
+				],
+				'thumb' => [
+					'container' => 'local-thumb',
+				],
+				'temp' => [
+					'container' => 'local-temp',
+				],
+				'deleted' => [
+					'container' => 'local-deleted',
+				],
+			],
+			'abbrvThreshold' => 160
+		];
+
+		$wgVirtualDomainsMapping['virtual-globalusage'] = [
+			'db' => 'doorswiki',
+		];
 
 		break;
 	case 'ftlmultiversewiki':
@@ -361,6 +418,16 @@ switch ( $wi->dbname ) {
 	case 'houkai2ndwiki':
 		$wgSpecialPages['Analytics'] = DisabledSpecialPage::getCallback( 'Analytics', 'MatomoAnalytics-disabled' );
 		$wgPageImagesScores['position'] = [ 100, -100, -100, -100 ];
+
+		break;
+	case 'hsckwiki':
+		// Enable responsive mode for legacy Vector (its skin.json hardcodes "responsive": false).
+		// Use the MediaWikiServices hook to runs after skin.json is merged into $wgValidSkinNames
+		// but just before SkinFactory is built. Extension function runs laters on production env.
+		$wgHooks['MediaWikiServices'][] = static function (): void {
+			global $wgValidSkinNames;
+			$wgValidSkinNames['vector']['args'][0]['responsive'] = true;
+		};
 
 		break;
 	case 'kagagawiki':
@@ -562,6 +629,7 @@ switch ( $wi->dbname ) {
 			'ContactPage',
 			'GlobalWatchlist',
 			'IncidentReporting',
+			'MirahezeRequests',
 			'RequestCustomDomain',
 			'SecurePoll',
 		] );
@@ -689,6 +757,7 @@ switch ( $wi->dbname ) {
 			'ContactPage',
 			'GlobalWatchlist',
 			'IncidentReporting',
+			'MirahezeRequests',
 			'RequestCustomDomain',
 			'SecurePoll',
 		] );
@@ -847,13 +916,6 @@ switch ( $wi->dbname ) {
 
 			if (
 				$languageNameUtils->isSupportedLanguage(
-					LanguageCode::bcp47ToInternal( $displayTitleNsText )
-				)
-			) {
-				$pageLangCode = LanguageCode::bcp47ToInternal( $displayTitleNsText );
-				$displayTitleNsText = '';
-			} elseif (
-				$languageNameUtils->isSupportedLanguage(
 					LanguageCode::bcp47ToInternal( $titleRootText )
 				)
 			) {
@@ -919,11 +981,20 @@ switch ( $wi->dbname ) {
 						->inLanguage( $pageViewLang )
 						->text();
 				}
-			} else {
+			} elseif (
+				in_array(
+					$pageLangCode,
+					LanguageConverter::$languagesWithVariants,
+					true
+				)
+			) {
 				$displayTitleNsText = $pageLangConverter
 					->convertNamespace( $title->getNamespace(), $pageViewLang );
 				$displayTitleMainText = $pageLangConverter
 					->translate( $displayTitleMainText, $pageViewLang );
+			} else {
+				$displayTitleNsText = $pageLang
+					->getFormattedNsText( $title->getNamespace() );
 			}
 
 			return [
@@ -1383,6 +1454,37 @@ switch ( $wi->dbname ) {
 					]
 				}
 			</script>'
+			);
+		}
+
+		break;
+	case 'payloadwiki':
+		$wgHooks['BeforePageDisplay'][] = 'onBeforePageDisplay';
+
+		function onBeforePageDisplay( OutputPage $output ) {
+			$title = $output->getTitle();
+			if ( !$title?->isMainPage() ) {
+				return;
+			}
+
+			$msg = $output->msg( 'discord-component-embed' )->inContentLanguage();
+			if ( $msg->isDisabled() ) {
+				return;
+			}
+
+			$data = json_decode( $msg->plain(), true );
+			if ( ( $data['component']['type'] ?? null ) !== 17 ) {
+				return;
+			}
+
+			$json = json_encode( $data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP );
+			if ( $json === false || strlen( $json ) > 3000 ) {
+				return;
+			}
+
+			$output->addHeadItem(
+				'discord-component-embed',
+				'<script id="discord:component-embed" type="application/json">' . $json . '</script>'
 			);
 		}
 
